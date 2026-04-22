@@ -12,16 +12,17 @@ from ..sentiment.finbert_analyzer import FinBertAnalyzer
 class SentimentAgent:
     """Sentiment Analysis Agent - Uses FinBERT to analyze news sentiment"""
 
-    def __init__(self, model_path: str = "./models/finbert_model"):
+    def __init__(self, model_path: str = "yiyanghkust/finbert-tone"):
         """
         Initialize sentiment analysis agent
 
         Args:
-            model_path: FinBERT model local path
+            model_path: FinBERT model path (Hugging Face model name or local path)
+                       Default: "yiyanghkust/finbert-tone" (Hugging Face model)
         """
         self.model_path = model_path
         self.analyzer = FinBertAnalyzer(model_path)
-        logger.info("SentimentAgent initialized")
+        logger.info(f"SentimentAgent initialized with model: {model_path}")
 
     def analyze_news(self, news_df: pd.DataFrame) -> List[Dict[str, Any]]:
         """
@@ -177,10 +178,10 @@ class SentimentAgent:
         # calculate average sentiment score (-1 to 1)
         sentiment_score = np.mean([r['sentiment_score'] for r in sentiment_results])
 
-        # determine signal based on score
-        if sentiment_score > 0.3:
+        # determine signal based on score (更敏感的阈值)
+        if sentiment_score > 0.15:  # 从0.3降低到0.15
             signal = 'BUY'
-        elif sentiment_score < -0.3:
+        elif sentiment_score < -0.15:  # 从-0.3调整到-0.15
             signal = 'SELL'
         else:
             signal = 'NEUTRAL'

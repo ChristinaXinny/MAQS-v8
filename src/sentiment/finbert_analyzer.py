@@ -1,90 +1,118 @@
 """FinBERT Sentiment Analysis Module"""
 from typing import List, Dict
 from loguru import logger
+import torch
+from transformers import BertTokenizer, BertForSequenceClassification
+import numpy as np
+import os
+import warnings
+import logging
+
+# 清理环境输出
+os.environ['HF_HUB_DISABLE_PROGRESS_BARS'] = '1'
+os.environ['TRANSFORMERS_NO_PROGRESS_BARS'] = '1'
+os.environ['TF_ENABLE_ONEDNN_OPTS'] = '0'
+warnings.filterwarnings('ignore', category=UserWarning)
+warnings.filterwarnings('ignore', category=FutureWarning)
+
+# 设置transformers日志级别
+logging.getLogger('transformers').setLevel(logging.ERROR)
+logging.getLogger('huggingface_hub').setLevel(logging.ERROR)
 
 
 class FinBertAnalyzer:
-    """FinBERT Sentiment Analyzer"""
+    """FinBERT Sentiment Analyzer - 使用真正的FinBERT模型进行金融文本情感分析"""
 
-    def __init__(self, model_path: str = "./models/finbert_model"):
+    def __init__(self, model_path: str = "yiyanghkust/finbert-tone"):
         """
         Initialize FinBERT analyzer
 
         Args:
-            model_path: local model path (kept for interface compatibility)
+            model_path: Hugging Face模型名称或本地模型路径
         """
         self.model_path = model_path
         self.available = False
-        self._analyzer = None
+        self.model = None
+        self.tokenizer = None
+        self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 
-        # load model
+        # 标签映射：FinBERT输出索引对应的情感
+        # 索引 0: neutral, 索引 1: positive, 索引 2: negative
+        self.finbert_label_map = {0: 'neutral', 1: 'positive', 2: 'negative'}
+
+        # 加载模型
         self._load_model()
 
     def _load_model(self):
         """Load FinBERT model"""
-        logger.info("Loading FinBERT model...")
-        logger.info(f"Model path: {self.model_path}")
-
         try:
-            # use vaderSentiment as implementation
-            from vaderSentiment.vaderSentiment import SentimentIntensityAnalyzer
-            self._analyzer = SentimentIntensityAnalyzer()
+            # 完全抑制transformers的详细输出
+            from transformers import logging as transformers_logging
+            transformers_logging.set_verbosity(logging.CRITICAL)
+
+            # 抑制进度条和警告
+            os.environ['TRANSFORMERS_NO_PROGRESS_BARS'] = '1'
+            os.environ['HF_HUB_DISABLE_PROGRESS_BARS'] = '1'
+
+            # 加载FinBERT模型和分词器（完全静默模式）
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                self.tokenizer = BertTokenizer.from_pretrained(
+                    self.model_path,
+                    local_files_only=False
+                )
+                self.model = BertForSequenceClassification.from_pretrained(
+                    self.model_path,
+                    use_safetensors=True,
+                    local_files_only=False
+                )
+            self.model.to(self.device)
+            self.model.eval()
             self.available = True
 
-        except Exception:
+            logger.info("FinBERT model loaded successfully!")
+
+        except Exception as e:
+            logger.error(f"Failed to load FinBERT model: {e}")
             self.available = False
-        logger.info("FinBERT model loaded successfully!")
 
-    def _normalize_vader_score(self, compound: float) -> float:
+    def _convert_label_to_score(self, label: str, probabilities: Dict[str, float]) -> float:
         """
-        Normalize VADER compound score to range [-1, 1]
-        VADER compound is already in [-1, 1], but we can apply slight non-linear transformation
+        Convert sentiment label and probabilities to sentiment score (-1 to 1)
 
         Args:
-            compound: VADER compound score
+            label: sentiment label ('positive', 'neutral', 'negative')
+            probabilities: dict of probabilities for each label
 
         Returns:
-            normalized score
+            sentiment score in range [-1, 1]
         """
-        # VADER compound is already in [-1, 1] range
-        # we can apply slight non-linear transformation to make it closer to FinBERT distribution
-        return compound
+        # 使用加权概率计算情感分数
+        # positive: +1, neutral: 0, negative: -1
+        positive_prob = probabilities.get('positive', 0)
+        neutral_prob = probabilities.get('neutral', 0)
+        negative_prob = probabilities.get('negative', 0)
 
-    def _compound_to_label(self, compound: float) -> str:
+        sentiment_score = (positive_prob * 1.0) + (neutral_prob * 0.0) + (negative_prob * -1.0)
+        return sentiment_score
+
+    def _calculate_confidence(self, probabilities: Dict[str, float], label: str) -> float:
         """
-        Convert VADER compound score to sentiment label
+        Calculate confidence score based on prediction probabilities
 
         Args:
-            compound: VADER compound score
+            probabilities: dict of probabilities for each label
+            label: predicted label
 
         Returns:
-            sentiment label
+            confidence score (0-1)
         """
-        if compound >= 0.05:
-            return 'positive'
-        elif compound <= -0.05:
-            return 'negative'
-        else:
-            return 'neutral'
-
-    def _compound_to_confidence(self, compound: float) -> float:
-        """
-        Convert VADER compound score to confidence
-
-        Args:
-            compound: VADER compound score
-
-        Returns:
-            confidence (0-1)
-        """
-        # use absolute value as base confidence
-        confidence = abs(compound)
-        # ensure within reasonable range
-        return max(0.1, min(0.95, confidence))
+        # 使用预测标签的概率作为置信度
+        return probabilities.get(label, 0.5)
 
     def _fallback_analysis(self, text: str) -> Dict[str, float]:
         """
-        Keyword-based fallback sentiment analysis
+        Keyword-based fallback sentiment analysis (当FinBERT模型不可用时使用)
 
         Args:
             text: input text
@@ -172,7 +200,7 @@ class FinBertAnalyzer:
 
     def analyze_single(self, text: str) -> Dict[str, float]:
         """
-        Analyze single text sentiment
+        Analyze single text sentiment using FinBERT
 
         Args:
             text: input text
@@ -180,67 +208,127 @@ class FinBertAnalyzer:
         Returns:
             sentiment score dict
         """
-        # if VADER available, use it
-        if self.available and self._analyzer is not None:
+        # 如果FinBERT模型可用，使用它进行分析
+        if self.available and self.model is not None and self.tokenizer is not None:
             try:
-                # use VADER for sentiment analysis
-                scores = self._analyzer.polarity_scores(text)
-                compound = scores['compound']
+                # 使用FinBERT进行情感分析
+                with torch.no_grad():
+                    # 编码文本
+                    inputs = self.tokenizer(
+                        text,
+                        return_tensors="pt",
+                        padding=True,
+                        truncation=True,
+                        max_length=512
+                    )
 
-                # normalize score
-                sentiment_score = self._normalize_vader_score(compound)
+                    # 将输入移到正确的设备
+                    inputs = {k: v.to(self.device) for k, v in inputs.items()}
 
-                # get label
-                label = self._compound_to_label(compound)
+                    # 获取模型预测
+                    outputs = self.model(**inputs)
+                    predictions = torch.nn.functional.softmax(outputs.logits, dim=-1)
 
-                # get confidence
-                confidence = self._compound_to_confidence(compound)
+                    # 获取预测结果
+                    predicted_index = torch.argmax(predictions, dim=-1).item()
+                    predicted_label = self.finbert_label_map[predicted_index]
 
-                # estimate probabilities from VADER scores
-                # VADER provides neg, neu, pos scores, normalize them
-                neg = scores['neg']
-                neu = scores['neu']
-                pos = scores['pos']
-                total = neg + neu + pos
-
-                if total > 0:
-                    neg_prob = neg / total
-                    neu_prob = neu / total
-                    pos_prob = pos / total
-                else:
-                    neg_prob = 0.33
-                    neu_prob = 0.34
-                    pos_prob = 0.33
-
-                return {
-                    'label': label,
-                    'confidence': confidence,
-                    'sentiment_score': sentiment_score,
-                    'probabilities': {
-                        'positive': pos_prob,
-                        'neutral': neu_prob,
-                        'negative': neg_prob
+                    # 获取概率
+                    probs = predictions[0].cpu().numpy()
+                    probabilities = {
+                        'neutral': float(probs[0]),
+                        'positive': float(probs[1]),
+                        'negative': float(probs[2])
                     }
-                }
-            except Exception:
-                # if VADER fails, use fallback
-                pass
 
-        # fallback: keyword-based sentiment analysis
+                    # 计算情感分数
+                    sentiment_score = self._convert_label_to_score(predicted_label, probabilities)
+
+                    # 计算置信度
+                    confidence = self._calculate_confidence(probabilities, predicted_label)
+
+                    return {
+                        'label': predicted_label,
+                        'confidence': confidence,
+                        'sentiment_score': sentiment_score,
+                        'probabilities': probabilities
+                    }
+
+            except Exception as e:
+                logger.warning(f"FinBERT analysis failed: {e}, using fallback")
+                # 如果FinBERT失败，使用fallback
+
+        # Fallback: 关键词情感分析
         return self._fallback_analysis(text)
 
-    def analyze_batch(self, texts: List[str]) -> List[Dict[str, float]]:
+    def analyze_batch(self, texts: List[str], batch_size: int = 8) -> List[Dict[str, float]]:
         """
-        Batch analyze text sentiment
+        Batch analyze text sentiment using FinBERT with batching
 
         Args:
             texts: list of texts
+            batch_size: batch size for processing
 
         Returns:
             list of sentiment scores
         """
         results = []
 
+        # 如果FinBERT模型可用，使用批量处理
+        if self.available and self.model is not None and self.tokenizer is not None:
+            try:
+                # 分批处理
+                for i in range(0, len(texts), batch_size):
+                    batch_texts = texts[i:i + batch_size]
+
+                    # 编码文本
+                    inputs = self.tokenizer(
+                        batch_texts,
+                        return_tensors="pt",
+                        padding=True,
+                        truncation=True,
+                        max_length=512
+                    )
+
+                    # 将输入移到正确的设备
+                    inputs = {k: v.to(self.device) for k, v in inputs.items()}
+
+                    # 获取模型预测
+                    with torch.no_grad():
+                        outputs = self.model(**inputs)
+                        predictions = torch.nn.functional.softmax(outputs.logits, dim=-1)
+
+                        # 处理每个预测结果
+                        probs = predictions.cpu().numpy()
+                        for j, prob in enumerate(probs):
+                            predicted_index = np.argmax(prob)
+                            predicted_label = self.finbert_label_map[predicted_index]
+
+                            probabilities = {
+                                'neutral': float(prob[0]),
+                                'positive': float(prob[1]),
+                                'negative': float(prob[2])
+                            }
+
+                            sentiment_score = self._convert_label_to_score(predicted_label, probabilities)
+                            confidence = self._calculate_confidence(probabilities, predicted_label)
+
+                            results.append({
+                                'label': predicted_label,
+                                'confidence': confidence,
+                                'sentiment_score': sentiment_score,
+                                'probabilities': probabilities
+                            })
+
+                logger.info(f"Batch sentiment analysis completed, total {len(texts)} items")
+                return results
+
+            except Exception as e:
+                logger.warning(f"Batch FinBERT analysis failed: {e}, falling back to single processing")
+                # 如果批量处理失败，使用单个处理
+                results = []
+
+        # Fallback: 单个处理
         for text in texts:
             result = self.analyze_single(text)
             results.append(result)
@@ -254,26 +342,36 @@ class FinBertAnalyzer:
         text_col: str = 'title'
     ):
         """
-        Analyze news data sentiment
+        Analyze news data sentiment using FinBERT
 
         Args:
             news_df: news DataFrame
             text_col: text column name
 
         Returns:
-            DataFrame with sentiment column added
+            DataFrame with sentiment columns added
         """
-        import numpy as np
+        if news_df.empty:
+            logger.warning("Empty news dataframe provided")
+            return news_df
 
-        sentiments = []
+        # 批量分析新闻情感
+        texts = news_df[text_col].tolist()
+        results = self.analyze_batch(texts)
 
-        for text in news_df[text_col]:
-            result = self.analyze_single(text)
-            sentiments.append(result['sentiment_score'])
+        # 添加结果到DataFrame
+        news_df['sentiment_score'] = [r['sentiment_score'] for r in results]
+        news_df['sentiment_label'] = [r['label'] for r in results]
+        news_df['sentiment_confidence'] = [r['confidence'] for r in results]
 
-        news_df['sentiment_score'] = sentiments
+        # 添加概率列
+        news_df['positive_prob'] = [r['probabilities']['positive'] for r in results]
+        news_df['neutral_prob'] = [r['probabilities']['neutral'] for r in results]
+        news_df['negative_prob'] = [r['probabilities']['negative'] for r in results]
 
-        logger.info(f"News sentiment analysis completed, average score: {np.mean(sentiments):.4f}")
+        avg_score = np.mean([r['sentiment_score'] for r in results])
+        logger.info(f"News sentiment analysis completed, average score: {avg_score:.4f}")
+
         return news_df
 
 

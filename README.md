@@ -96,7 +96,7 @@ The application will start at `http://localhost:8501`
 
 ## Usage Guide
 
-### Quick Start (Complete Analysis in 3 Steps)
+### Complete Analysis in 3 Steps
 
 1. **Select Stock**: Choose a stock symbol from 10 supported stocks on the home page
 2. **Start Analysis**: Click the "🚀 Start Analysis" button and wait for completion (3-10 seconds depending on LLM mode)

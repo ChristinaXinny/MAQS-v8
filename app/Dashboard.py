@@ -410,6 +410,10 @@ def display_analysis_result(result, ticker, exec_time):
         with col3:
             confidence = sent.get('confidence', 0)
             st.metric("Confidence", f"{confidence*100:.0f}%")
+
+        # Score
+        st.caption("💡 **How Signal Works**: Scores >0.15 = BUY, Scores <-0.15 = SELL, Otherwise = NEUTRAL. Higher absolute score = stronger sentiment conviction.")
+
         # b) Extreme sentiment news
         st.markdown("#### Extreme Sentiment News")
 
