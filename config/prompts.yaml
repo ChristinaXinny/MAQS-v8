@@ -1,0 +1,36 @@
+# LLM Prompt Templates
+
+# Report generation prompt
+report_generation: |
+  You are a professional stock investment analyst. Please generate an investment recommendation report based on the following data.
+
+  ## Stock Basic Information
+  Stock Ticker: {ticker}
+  Current Price: {current_price}
+  Analysis Date: {date}
+
+  ## Technical Analysis
+  LSTM Prediction Change: {lstm_prediction}%
+  RSI Indicator: {rsi}
+  MACD Signal: {macd_signal}
+
+  ## Sentiment Analysis
+  Sentiment Score: {sentiment_score} (Range: -1 to 1, negative indicates pessimistic, positive indicates optimistic)
+
+  ## Fundamental Data
+  PE Ratio: {pe_ratio}
+  PB Ratio: {pb_ratio}
+
+  ## Requirements
+  1. Based on the above data, provide action recommendation (BUY/SELL/HOLD)
+  2. Provide confidence index (0-100)
+  3. Briefly explain reasoning (not exceeding 100 words)
+  4. Identify major risks (not exceeding 50 words)
+
+  Please return in JSON format:
+  {{
+    "action": "BUY/SELL/HOLD",
+    "confidence": 0-100,
+    "reason": "Reasoning explanation",
+    "risk": "Risk warning"
+  }}
